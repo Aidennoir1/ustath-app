@@ -39,9 +39,16 @@ function buildSystemPrompt(chat) {
   return prompt;
 }
 async function streamAI(messages, onToken, signal) {
-  const base = (process.env.OPENAI_BASE_URL || "https://api.groq.com/openai/v1").replace(/\/$/, "");
-  const res = await fetch(base + "/chat/completions", { method: "POST", headers: { "content-type": "application/json", authorization: "Bearer " + (process.env.OPENAI_API_KEY || "") }, body: JSON.stringify({ model: process.env.OPENAI_MODEL || "llama-3.3-70b-versatile", messages, stream: true }), signal });
-  if (!res.ok) throw new Error("AI " + res.status);
+  const base = (process.env.OPENAI_BASE_URL || "https://openrouter.ai/api/v1").replace(/\/$/, "");
+  const key = process.env.OPENAI_API_KEY || "";
+  const model = process.env.OPENAI_MODEL || "meta-llama/llama-3.3-70b-instruct:free";
+  const headers = { "content-type": "application/json", "authorization": "Bearer " + key };
+  if (base.includes("openrouter")) {
+    headers["HTTP-Referer"] = "https://ustath-app-production.up.railway.app";
+    headers["X-Title"] = "Ustath App";
+  }
+  const res = await fetch(base + "/chat/completions", { method: "POST", headers: headers, body: JSON.stringify({ model, messages, stream: true, temperature: 0.5 }), signal });
+  if (!res.ok) { const errText = await res.text(); throw new Error("AI " + res.status + ": " + errText); }
   const reader = res.body.getReader(); const dec = new TextDecoder(); let buf = "";
   while (true) { const { value, done } = await reader.read(); if (done) break; buf += dec.decode(value, { stream: true }); let idx; while ((idx = buf.indexOf("\n")) >= 0) { const line = buf.slice(0, idx).trim(); buf = buf.slice(idx + 1); if (line.startsWith("data:")) { const p = line.slice(5).trim(); if (p === "[DONE]") return; try { const j = JSON.parse(p); if (j.choices?.[0]?.delta?.content) onToken(j.choices[0].delta.content); } catch (e) {} } } }
 }
@@ -55,9 +62,9 @@ app.post("/api/materials", upload.single("file"), async (req, res) => {
   } catch (e) { res.status(500).json({ error: "Error" }); }
 });
 app.get("/api/teachers", (_req, res) => { res.json(db.prepare("SELECT * FROM teachers ORDER BY id DESC").all()); });
-app.post("/api/teachers", (req, res) => { res.json({ id: db.prepare("INSERT INTO teachers (name,subject,bio,contact) VALUES (?,?,?,?)").run(req.body.name, req.body.subject, req.body.bio, req.body.contact).lastInsertRowid }); });
+app.post("/api/teachers", (req, res) => { res.json({ id: db.prepare("INSERT INTO teachers (name,subject,bio,contact) VALUES (?,?,?,?))").run(req.body.name, req.body.subject, req.body.bio, req.body.contact).lastInsertRowid }); });
 app.get("/api/chats", (_req, res) => { res.json(db.prepare("SELECT c.*, (SELECT COUNT(*) FROM messages m WHERE m.chat_id=c.id) AS msg_count FROM chats c ORDER BY c.id DESC").all()); });
-app.post("/api/chats", (req, res) => { res.json({ id: db.prepare("INSERT INTO chats (title,mode,material_id,teacher_id) VALUES (?,?,?,?)").run(req.body.title || "محادثة", req.body.mode || "steps", req.body.materialId, req.body.teacherId).lastInsertRowid }); });
+app.post("/api/chats", (req, res) => { res.json({ id: db.prepare("INSERT INTO chats (title,mode,material_id,teacher_id) VALUES (?,?,?,?))").run(req.body.title || "محادثة", req.body.mode || "steps", req.body.materialId, req.body.teacherId).lastInsertRowid }); });
 app.get("/api/chats/:id/messages", (req, res) => { res.json(db.prepare("SELECT id,role,content FROM messages WHERE chat_id=? ORDER BY id ASC").all(req.params.id)); });
 app.post("/api/chat", async (req, res) => {
   const { chatId, message } = req.body || {};
