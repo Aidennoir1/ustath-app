@@ -41,16 +41,31 @@ function buildSystemPrompt(chat) {
 async function streamAI(messages, onToken, signal) {
   const base = (process.env.OPENAI_BASE_URL || "https://openrouter.ai/api/v1").replace(/\/$/, "");
   const key = process.env.OPENAI_API_KEY || "";
-  const model = process.env.OPENAI_MODEL || "meta-llama/llama-3.3-70b-instruct:free";
+  const model = process.env.OPENAI_MODEL || "google/gemini-2.0-flash-exp:free";
   const headers = { "content-type": "application/json", "authorization": "Bearer " + key };
   if (base.includes("openrouter")) {
     headers["HTTP-Referer"] = "https://ustath-app-production.up.railway.app";
     headers["X-Title"] = "Ustath App";
   }
   const res = await fetch(base + "/chat/completions", { method: "POST", headers: headers, body: JSON.stringify({ model, messages, stream: true, temperature: 0.5 }), signal });
-  if (!res.ok) { const errText = await res.text(); throw new Error("AI " + res.status + ": " + errText); }
+  if (!res.ok) { const errText = await res.text(); throw new Error("HTTP " + res.status + ": " + errText); }
   const reader = res.body.getReader(); const dec = new TextDecoder(); let buf = "";
-  while (true) { const { value, done } = await reader.read(); if (done) break; buf += dec.decode(value, { stream: true }); let idx; while ((idx = buf.indexOf("\n")) >= 0) { const line = buf.slice(0, idx).trim(); buf = buf.slice(idx + 1); if (line.startsWith("data:")) { const p = line.slice(5).trim(); if (p === "[DONE]") return; try { const j = JSON.parse(p); if (j.choices?.[0]?.delta?.content) onToken(j.choices[0].delta.content); } catch (e) {} } } }
+  while (true) {
+    const { value, done } = await reader.read(); if (done) break; buf += dec.decode(value, { stream: true });
+    let idx;
+    while ((idx = buf.indexOf("\n")) >= 0) {
+      const line = buf.slice(0, idx).trim(); buf = buf.slice(idx + 1);
+      if (!line.startsWith("data:")) continue;
+      const p = line.slice(5).trim(); if (p === "[DONE]") return;
+      try {
+        const j = JSON.parse(p);
+        if (j.error) throw new Error("OpenRouter: " + (j.error.message || JSON.stringify(j.error)));
+        if (j.choices?.[0]?.delta?.content) onToken(j.choices[0].delta.content);
+      } catch (e) {
+        if (e.message.startsWith("OpenRouter:")) throw e;
+      }
+    }
+  }
 }
 app.get("/api/health", async (_req, res) => { res.json({ provider: process.env.AI_PROVIDER, online: !!process.env.OPENAI_API_KEY }); });
 app.get("/api/materials", (req, res) => { res.json(db.prepare("SELECT * FROM materials ORDER BY id DESC").all()); });
