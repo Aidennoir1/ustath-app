@@ -62,9 +62,9 @@ app.post("/api/materials", upload.single("file"), async (req, res) => {
   } catch (e) { res.status(500).json({ error: "Error" }); }
 });
 app.get("/api/teachers", (_req, res) => { res.json(db.prepare("SELECT * FROM teachers ORDER BY id DESC").all()); });
-app.post("/api/teachers", (req, res) => { res.json({ id: db.prepare("INSERT INTO teachers (name,subject,bio,contact) VALUES (?,?,?,?))").run(req.body.name, req.body.subject, req.body.bio, req.body.contact).lastInsertRowid }); });
+app.post("/api/teachers", (req, res) => { res.json({ id: db.prepare("INSERT INTO teachers (name,subject,bio,contact) VALUES (?,?,?,?)").run(req.body.name, req.body.subject, req.body.bio, req.body.contact).lastInsertRowid }); });
 app.get("/api/chats", (_req, res) => { res.json(db.prepare("SELECT c.*, (SELECT COUNT(*) FROM messages m WHERE m.chat_id=c.id) AS msg_count FROM chats c ORDER BY c.id DESC").all()); });
-app.post("/api/chats", (req, res) => { res.json({ id: db.prepare("INSERT INTO chats (title,mode,material_id,teacher_id) VALUES (?,?,?,?))").run(req.body.title || "محادثة", req.body.mode || "steps", req.body.materialId, req.body.teacherId).lastInsertRowid }); });
+app.post("/api/chats", (req, res) => { res.json({ id: db.prepare("INSERT INTO chats (title,mode,material_id,teacher_id) VALUES (?,?,?,?)").run(req.body.title || "محادثة", req.body.mode || "steps", req.body.materialId, req.body.teacherId).lastInsertRowid }); });
 app.get("/api/chats/:id/messages", (req, res) => { res.json(db.prepare("SELECT id,role,content FROM messages WHERE chat_id=? ORDER BY id ASC").all(req.params.id)); });
 app.post("/api/chat", async (req, res) => {
   const { chatId, message } = req.body || {};
