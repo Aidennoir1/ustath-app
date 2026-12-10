@@ -47,8 +47,12 @@ async function streamAI(messages, onToken, signal) {
     headers["HTTP-Referer"] = "https://ustath-app-production.up.railway.app";
     headers["X-Title"] = "Ustath App";
   }
+  // إعطاء وقت أطول للنماذج المجانية (90 ثانية)
+  const timeoutSignal = AbortSignal.timeout(90000);
+  const combinedSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
+
   console.log("Requesting AI with model:", model);
-  const res = await fetch(base + "/chat/completions", { method: "POST", headers: headers, body: JSON.stringify({ model, messages, stream: true, temperature: 0.5 }), signal });
+  const res = await fetch(base + "/chat/completions", { method: "POST", headers: headers, body: JSON.stringify({ model, messages, stream: true, temperature: 0.5 }), signal: combinedSignal });
   if (!res.ok) { 
     const errText = await res.text(); 
     console.error("AI HTTP Error:", res.status, errText);
