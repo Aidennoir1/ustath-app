@@ -41,14 +41,19 @@ function buildSystemPrompt(chat) {
 async function streamAI(messages, onToken, signal) {
   const base = (process.env.OPENAI_BASE_URL || "https://openrouter.ai/api/v1").replace(/\/$/, "");
   const key = process.env.OPENAI_API_KEY || "";
-  const model = process.env.OPENAI_MODEL || "google/gemini-2.0-flash-exp:free";
+  const model = process.env.OPENAI_MODEL || "meta-llama/llama-3.1-8b-instruct:free";
   const headers = { "content-type": "application/json", "authorization": "Bearer " + key };
   if (base.includes("openrouter")) {
     headers["HTTP-Referer"] = "https://ustath-app-production.up.railway.app";
     headers["X-Title"] = "Ustath App";
   }
+  console.log("Requesting AI with model:", model);
   const res = await fetch(base + "/chat/completions", { method: "POST", headers: headers, body: JSON.stringify({ model, messages, stream: true, temperature: 0.5 }), signal });
-  if (!res.ok) { const errText = await res.text(); throw new Error("HTTP " + res.status + ": " + errText); }
+  if (!res.ok) { 
+    const errText = await res.text(); 
+    console.error("AI HTTP Error:", res.status, errText);
+    throw new Error("HTTP " + res.status + ": " + errText); 
+  }
   const reader = res.body.getReader(); const dec = new TextDecoder(); let buf = "";
   while (true) {
     const { value, done } = await reader.read(); if (done) break; buf += dec.decode(value, { stream: true });
@@ -59,7 +64,10 @@ async function streamAI(messages, onToken, signal) {
       const p = line.slice(5).trim(); if (p === "[DONE]") return;
       try {
         const j = JSON.parse(p);
-        if (j.error) throw new Error("OpenRouter: " + (j.error.message || JSON.stringify(j.error)));
+        if (j.error) {
+           console.error("OpenRouter Stream Error:", j.error);
+           throw new Error("OpenRouter: " + (j.error.message || JSON.stringify(j.error)));
+        }
         if (j.choices?.[0]?.delta?.content) onToken(j.choices[0].delta.content);
       } catch (e) {
         if (e.message.startsWith("OpenRouter:")) throw e;
@@ -95,7 +103,10 @@ app.post("/api/chat", async (req, res) => {
   try {
     await streamAI(messages, (tok) => { full += tok; send({ token: tok }); }, ac.signal);
     if (full) { db.prepare("INSERT INTO messages (chat_id,role,content) VALUES (?,?,?)").run(chatId, "assistant", full); send({ done: true }); }
-  } catch (e) { if (!ac.signal.aborted) send({ error: e.message }); }
+  } catch (e) { 
+    console.error("Chat Endpoint Error:", e.message);
+    if (!ac.signal.aborted) send({ error: e.message }); 
+  }
   res.write("data: [DONE]\n\n"); res.end();
 });
 app.listen(PORT, '0.0.0.0', () => console.log("Server running on port " + PORT));
