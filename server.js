@@ -41,18 +41,14 @@ function buildSystemPrompt(chat) {
 async function streamAI(messages, onToken, signal) {
   const base = (process.env.OPENAI_BASE_URL || "https://openrouter.ai/api/v1").replace(/\/$/, "");
   const key = process.env.OPENAI_API_KEY || "";
-  const model = process.env.OPENAI_MODEL || "meta-llama/llama-3.1-8b-instruct:free";
+  const model = process.env.OPENAI_MODEL || "google/gemini-2.0-flash-exp:free";
   const headers = { "content-type": "application/json", "authorization": "Bearer " + key };
   if (base.includes("openrouter")) {
-    headers["HTTP-Referer"] = "https://ustath-app-production.up.railway.app";
+    headers["HTTP-Referer"] = "https://openrouter.ai";
     headers["X-Title"] = "Ustath App";
   }
-  // إعطاء وقت أطول للنماذج المجانية (90 ثانية)
-  const timeoutSignal = AbortSignal.timeout(90000);
-  const combinedSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
-
   console.log("Requesting AI with model:", model);
-  const res = await fetch(base + "/chat/completions", { method: "POST", headers: headers, body: JSON.stringify({ model, messages, stream: true, temperature: 0.5 }), signal: combinedSignal });
+  const res = await fetch(base + "/chat/completions", { method: "POST", headers: headers, body: JSON.stringify({ model, messages, stream: true, temperature: 0.5 }), signal: signal });
   if (!res.ok) { 
     const errText = await res.text(); 
     console.error("AI HTTP Error:", res.status, errText);
@@ -100,17 +96,54 @@ app.post("/api/chat", async (req, res) => {
   db.prepare("INSERT INTO messages (chat_id,role,content) VALUES (?,?,?)").run(chatId, "user", message);
   const history = db.prepare("SELECT role,content FROM messages WHERE chat_id=? ORDER BY id DESC LIMIT 20").all(chatId).reverse();
   const messages = [{ role: "system", content: buildSystemPrompt(chat) }, ...history.map((m) => ({ role: m.role, content: m.content }))];
-  res.setHeader("Content-Type", "text/event-stream; charset=utf-8"); res.setHeader("Cache-Control", "no-cache"); res.flushHeaders();
+  
+  res.setHeader("Content-Type", "text/event-stream; charset=utf-8"); 
+  res.setHeader("Cache-Control", "no-cache"); 
+  res.setHeader("Connection", "keep-alive");
+  res.flushHeaders();
+
+  res.write(": keep-alive\n\n");
+
+  const keepAliveInterval = setInterval(() => {
+    res.write(": keep-alive\n\n");
+  }, 15000); 
+
   const send = (obj) => res.write("data: " + JSON.stringify(obj) + "\n\n");
-  const ac = new AbortController(); req.on("close", () => ac.abort());
+  
+  const ac = new AbortController();
+  const timeoutId = setTimeout(() => {
+    console.error("Timeout reached, aborting request to AI.");
+    ac.abort();
+  }, 90000); 
+  
+  req.on("close", () => {
+    console.log("Client closed connection, aborting request to AI.");
+    clearTimeout(timeoutId);
+    clearInterval(keepAliveInterval);
+    ac.abort();
+  });
+
   let full = "";
   try {
     await streamAI(messages, (tok) => { full += tok; send({ token: tok }); }, ac.signal);
-    if (full) { db.prepare("INSERT INTO messages (chat_id,role,content) VALUES (?,?,?)").run(chatId, "assistant", full); send({ done: true }); }
+    if (full) { 
+      db.prepare("INSERT INTO messages (chat_id,role,content) VALUES (?,?,?)").run(chatId, "assistant", full); 
+      send({ done: true }); 
+    } else {
+      send({ error: "لم يصل رد من النموذج." });
+    }
   } catch (e) { 
-    console.error("Chat Endpoint Error:", e.message);
-    if (!ac.signal.aborted) send({ error: e.message }); 
+    console.error("Chat Endpoint Error:", e.name, e.message);
+    if (!ac.signal.aborted) {
+      send({ error: e.message }); 
+    } else {
+      send({ error: "انتهت مهلة الاتصال أو تم إلغاؤه." });
+    }
+  } finally {
+    clearTimeout(timeoutId);
+    clearInterval(keepAliveInterval);
   }
-  res.write("data: [DONE]\n\n"); res.end();
+  res.write("data: [DONE]\n\n"); 
+  res.end();
 });
 app.listen(PORT, '0.0.0.0', () => console.log("Server running on port " + PORT));
