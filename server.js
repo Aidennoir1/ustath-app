@@ -38,43 +38,33 @@ function buildSystemPrompt(chat) {
   if (chat.material_id) { const m = db.prepare("SELECT * FROM materials WHERE id=?").get(chat.material_id); if (m && m.extracted) prompt += "\n\nسياق الملف: \n" + m.extracted.slice(0, 7000); }
   return prompt;
 }
-async function streamAI(messages, onToken, signal) {
+
+async function callAI(messages) {
   const base = (process.env.OPENAI_BASE_URL || "https://openrouter.ai/api/v1").replace(/\/$/, "");
   const key = process.env.OPENAI_API_KEY || "";
   const model = process.env.OPENAI_MODEL || "google/gemini-2.0-flash-exp:free";
   const headers = { "content-type": "application/json", "authorization": "Bearer " + key };
   if (base.includes("openrouter")) {
-    headers["HTTP-Referer"] = "https://openrouter.ai";
+    headers["HTTP-Referer"] = "https://ustath-app-production.up.railway.app";
     headers["X-Title"] = "Ustath App";
   }
-  console.log("Requesting AI with model:", model);
-  const res = await fetch(base + "/chat/completions", { method: "POST", headers: headers, body: JSON.stringify({ model, messages, stream: true, temperature: 0.5 }), signal: signal });
-  if (!res.ok) { 
-    const errText = await res.text(); 
-    console.error("AI HTTP Error:", res.status, errText);
-    throw new Error("HTTP " + res.status + ": " + errText); 
+  
+  const res = await fetch(base + "/chat/completions", {
+    method: "POST",
+    headers: headers,
+    body: JSON.stringify({ model, messages, temperature: 0.5 }),
+  });
+  
+  if (!res.ok) {
+    const errText = await res.text();
+    throw new Error("HTTP " + res.status + ": " + errText);
   }
-  const reader = res.body.getReader(); const dec = new TextDecoder(); let buf = "";
-  while (true) {
-    const { value, done } = await reader.read(); if (done) break; buf += dec.decode(value, { stream: true });
-    let idx;
-    while ((idx = buf.indexOf("\n")) >= 0) {
-      const line = buf.slice(0, idx).trim(); buf = buf.slice(idx + 1);
-      if (!line.startsWith("data:")) continue;
-      const p = line.slice(5).trim(); if (p === "[DONE]") return;
-      try {
-        const j = JSON.parse(p);
-        if (j.error) {
-           console.error("OpenRouter Stream Error:", j.error);
-           throw new Error("OpenRouter: " + (j.error.message || JSON.stringify(j.error)));
-        }
-        if (j.choices?.[0]?.delta?.content) onToken(j.choices[0].delta.content);
-      } catch (e) {
-        if (e.message.startsWith("OpenRouter:")) throw e;
-      }
-    }
-  }
+  
+  const data = await res.json();
+  if (data.error) throw new Error(data.error.message);
+  return data.choices[0].message.content;
 }
+
 app.get("/api/health", async (_req, res) => { res.json({ provider: process.env.AI_PROVIDER, online: !!process.env.OPENAI_API_KEY }); });
 app.get("/api/materials", (req, res) => { res.json(db.prepare("SELECT * FROM materials ORDER BY id DESC").all()); });
 app.post("/api/materials", upload.single("file"), async (req, res) => {
@@ -89,6 +79,7 @@ app.post("/api/teachers", (req, res) => { res.json({ id: db.prepare("INSERT INTO
 app.get("/api/chats", (_req, res) => { res.json(db.prepare("SELECT c.*, (SELECT COUNT(*) FROM messages m WHERE m.chat_id=c.id) AS msg_count FROM chats c ORDER BY c.id DESC").all()); });
 app.post("/api/chats", (req, res) => { res.json({ id: db.prepare("INSERT INTO chats (title,mode,material_id,teacher_id) VALUES (?,?,?,?)").run(req.body.title || "محادثة", req.body.mode || "steps", req.body.materialId, req.body.teacherId).lastInsertRowid }); });
 app.get("/api/chats/:id/messages", (req, res) => { res.json(db.prepare("SELECT id,role,content FROM messages WHERE chat_id=? ORDER BY id ASC").all(req.params.id)); });
+
 app.post("/api/chat", async (req, res) => {
   const { chatId, message } = req.body || {};
   if (!chatId || !message) return res.status(400).json({ error: "Missing data" });
@@ -96,54 +87,14 @@ app.post("/api/chat", async (req, res) => {
   db.prepare("INSERT INTO messages (chat_id,role,content) VALUES (?,?,?)").run(chatId, "user", message);
   const history = db.prepare("SELECT role,content FROM messages WHERE chat_id=? ORDER BY id DESC LIMIT 20").all(chatId).reverse();
   const messages = [{ role: "system", content: buildSystemPrompt(chat) }, ...history.map((m) => ({ role: m.role, content: m.content }))];
-  
-  res.setHeader("Content-Type", "text/event-stream; charset=utf-8"); 
-  res.setHeader("Cache-Control", "no-cache"); 
-  res.setHeader("Connection", "keep-alive");
-  res.flushHeaders();
 
-  res.write(": keep-alive\n\n");
-
-  const keepAliveInterval = setInterval(() => {
-    res.write(": keep-alive\n\n");
-  }, 15000); 
-
-  const send = (obj) => res.write("data: " + JSON.stringify(obj) + "\n\n");
-  
-  const ac = new AbortController();
-  const timeoutId = setTimeout(() => {
-    console.error("Timeout reached, aborting request to AI.");
-    ac.abort();
-  }, 90000); 
-  
-  req.on("close", () => {
-    console.log("Client closed connection, aborting request to AI.");
-    clearTimeout(timeoutId);
-    clearInterval(keepAliveInterval);
-    ac.abort();
-  });
-
-  let full = "";
   try {
-    await streamAI(messages, (tok) => { full += tok; send({ token: tok }); }, ac.signal);
-    if (full) { 
-      db.prepare("INSERT INTO messages (chat_id,role,content) VALUES (?,?,?)").run(chatId, "assistant", full); 
-      send({ done: true }); 
-    } else {
-      send({ error: "لم يصل رد من النموذج." });
-    }
-  } catch (e) { 
-    console.error("Chat Endpoint Error:", e.name, e.message);
-    if (!ac.signal.aborted) {
-      send({ error: e.message }); 
-    } else {
-      send({ error: "انتهت مهلة الاتصال أو تم إلغاؤه." });
-    }
-  } finally {
-    clearTimeout(timeoutId);
-    clearInterval(keepAliveInterval);
+    const reply = await callAI(messages);
+    db.prepare("INSERT INTO messages (chat_id,role,content) VALUES (?,?,?)").run(chatId, "assistant", reply);
+    res.json({ reply });
+  } catch (e) {
+    console.error("Chat Endpoint Error:", e.message);
+    res.status(500).json({ error: e.message });
   }
-  res.write("data: [DONE]\n\n"); 
-  res.end();
 });
 app.listen(PORT, '0.0.0.0', () => console.log("Server running on port " + PORT));
